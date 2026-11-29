@@ -307,6 +307,13 @@ on first touch; sampcmd hears of the fault before that handler runs and used to
 report it as a crash (in `CCoronas::Init`). If nothing commits the page, the
 fault comes back as last chance and is reported as before.
 
+Module records carry the file each module was loaded from (since 2.4.5).
+Under Wine the loader's own list often lags the load event, so the path comes
+from the event's file handle, then the mapped section's name; the size falls
+back to the PE header's `SizeOfImage`. Paths inside the game folder show as
+`.\rest`, so a copy loaded from anywhere else stands out. A crash report lists
+every module loaded at the fault with its base, size and path.
+
 ### A note on the captured output
 
 `OutputDebugString` is a process-wide channel, and attaching the debugger makes

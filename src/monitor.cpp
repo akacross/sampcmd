@@ -42,31 +42,65 @@ bool is_mirrored_log_line(std::wstring_view s) {
            digits(20, 3) && s[23] == L' ';
 }
 
-// Resolve a module's on-disk name from its base address in the target.
-std::wstring module_name(HANDLE process, uintptr_t base) {
-    wchar_t path[MAX_PATH];
-    if (::GetModuleFileNameExW(process, reinterpret_cast<HMODULE>(base), path,
-                               static_cast<DWORD>(std::size(path)))) {
-        std::wstring full(path);
-        auto slash = full.find_last_of(L"\\/");
-        return slash == std::wstring::npos ? full : full.substr(slash + 1);
+// The file a module was loaded from: the loader's name for it, else the file
+// handle of its load event (Wine's loader list often lags that event), else
+// the mapped section's name. Empty if none answers.
+std::wstring module_path(HANDLE process, uintptr_t base, HANDLE file = nullptr) {
+    wchar_t buf[MAX_PATH * 2];
+    const DWORD cap = static_cast<DWORD>(std::size(buf));
+    if (DWORD n = ::GetModuleFileNameExW(process, reinterpret_cast<HMODULE>(base), buf, cap); n && n < cap)
+        return std::wstring(buf, n);
+    if (file) {
+        if (DWORD n = ::GetFinalPathNameByHandleW(file, buf, cap, FILE_NAME_NORMALIZED); n && n < cap) {
+            std::wstring p(buf, n);
+            if (p.starts_with(L"\\\\?\\UNC\\")) p = L"\\\\" + p.substr(8);
+            else if (p.starts_with(L"\\\\?\\")) p = p.substr(4);
+            return p;
+        }
     }
-    // Wine sometimes hides the name behind GetModuleFileNameEx; fall back to the
-    // mapped file path.
-    if (::GetMappedFileNameW(process, reinterpret_cast<void*>(base), path,
-                             static_cast<DWORD>(std::size(path)))) {
-        std::wstring full(path);
-        auto slash = full.find_last_of(L"\\/");
-        return slash == std::wstring::npos ? full : full.substr(slash + 1);
-    }
-    return L"?";
+    if (DWORD n = ::GetMappedFileNameW(process, reinterpret_cast<void*>(base), buf, cap); n && n < cap)
+        return std::wstring(buf, n);
+    return {};
 }
 
+std::wstring file_name(const std::wstring& path) {
+    if (path.empty()) return L"?";
+    const auto slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+// Wine's GetModuleInformation has nothing yet at the load event; the PE
+// header's SizeOfImage is there.
 uintptr_t module_size(HANDLE process, uintptr_t base) {
     MODULEINFO mi{};
-    if (::GetModuleInformation(process, reinterpret_cast<HMODULE>(base), &mi, sizeof(mi)))
+    if (::GetModuleInformation(process, reinterpret_cast<HMODULE>(base), &mi, sizeof(mi)) && mi.SizeOfImage)
         return mi.SizeOfImage;
+    LONG lfanew = 0;
+    DWORD size = 0;
+    SIZE_T got = 0;
+    if (::ReadProcessMemory(process, reinterpret_cast<LPCVOID>(base + 0x3C), &lfanew, sizeof lfanew, &got) &&
+        lfanew > 0 && lfanew < 0x1000 &&
+        ::ReadProcessMemory(process, reinterpret_cast<LPCVOID>(base + lfanew + 24 + 56), &size, sizeof size, &got))
+        return size;   // OptionalHeader32.SizeOfImage
     return 0;
+}
+
+// A path inside the game folder as .\rest; any other in full, so a copy from
+// somewhere else stands out.
+std::wstring shown_path(const std::wstring& path, const std::wstring& game_dir) {
+    if (path.empty()) return L"(path unknown)";
+    if (game_dir.empty() || path.size() <= game_dir.size() + 1) return path;
+    const wchar_t sep = path[game_dir.size()];
+    if (sep != L'\\' && sep != L'/') return path;
+    if (::CompareStringOrdinal(path.data(), static_cast<int>(game_dir.size()),
+                               game_dir.data(), static_cast<int>(game_dir.size()), TRUE) != CSTR_EQUAL)
+        return path;
+    return L".\\" + path.substr(game_dir.size() + 1);
+}
+
+std::wstring describe_module(const ModuleRec& m, const std::wstring& game_dir) {
+    const std::wstring size = m.size ? std::format(L"{:#09x}", m.size) : L"size ?";
+    return std::format(L"{:<22} @ {:#010x} {:>9}  {}", m.name, m.base, size, shown_path(m.path, game_dir));
 }
 
 // Printable ASCII starting at `addr` in the target, if there are at least
@@ -140,12 +174,13 @@ std::wstring describe_break(HANDLE process, HANDLE thread, const ExceptionRec& x
 // unloads and reloads some DLLs at one base (bcrypt, rsaenh, crypt32), and a
 // stale record there - read for a size after something else took the range -
 // claimed whole neighbourhoods of addresses for the wrong module.
-void record_module(std::vector<ModuleRec>& mods, HANDLE process, uintptr_t base) {
+void record_module(std::vector<ModuleRec>& mods, HANDLE process, uintptr_t base, HANDLE file) {
     if (!base) return;
     ModuleRec m;
     m.base = base;
     m.size = module_size(process, base);
-    m.name = module_name(process, base);
+    m.path = module_path(process, base, file);
+    m.name = file_name(m.path);
     for (auto& old : mods)
         if (old.base == base) { old = std::move(m); return; }
     mods.push_back(std::move(m));
@@ -172,7 +207,11 @@ void refresh_modules(std::vector<ModuleRec>& mods, HANDLE process) {
         ModuleRec m;
         m.base = base;
         m.size = module_size(process, base);
-        m.name = module_name(process, base);
+        m.path = module_path(process, base);
+        if (m.path.empty())
+            for (const auto& old : mods)
+                if (old.base == base) { m.path = old.path; break; }
+        m.name = file_name(m.path);
         fresh.push_back(std::move(m));
     }
     mods = std::move(fresh);
@@ -376,6 +415,8 @@ Result debug_and_wait(HANDLE process, DWORD pid, uint64_t launch_tick,
     // Thread handles by id, from the create events (the debugger owns them),
     // so a debug break can read its thread's registers.
     std::unordered_map<DWORD, HANDLE> threads;
+    // The game exe's folder: module paths inside it are shown as .\rest.
+    std::wstring game_dir;
 
     // Read the faulting thread (SA-MP's crash text, the code on its stack) and
     // write the dump, while that thread is still stopped on the fault.
@@ -397,6 +438,8 @@ Result debug_and_wait(HANDLE process, DWORD pid, uint64_t launch_tick,
             log.warnf(L"no crash dump: {}", r.dump_error);
         for (const auto& line : r.crash_text) log.infof(L"crash | {}", line);
         for (const auto& line : r.crash_returns) log.infof(L"crash stack | {}", line);
+        log.infof(L"modules at the fault: {}", r.modules.size());
+        for (const auto& m : r.modules) log.infof(L"  {}", describe_module(m, game_dir));
     };
 
     for (;;) {
@@ -421,14 +464,21 @@ Result debug_and_wait(HANDLE process, DWORD pid, uint64_t launch_tick,
             }
             case CREATE_PROCESS_DEBUG_EVENT: {
                 threads[ev.dwThreadId] = ev.u.CreateProcessInfo.hThread;
-                record_module(r.modules, process,
-                              reinterpret_cast<uintptr_t>(ev.u.CreateProcessInfo.lpBaseOfImage));
+                const auto base = reinterpret_cast<uintptr_t>(ev.u.CreateProcessInfo.lpBaseOfImage);
+                record_module(r.modules, process, base, ev.u.CreateProcessInfo.hFile);
+                if (!r.modules.empty() && r.modules.back().base == base) {
+                    const std::wstring& exe = r.modules.back().path;
+                    if (const auto slash = exe.find_last_of(L"\\/"); slash != std::wstring::npos)
+                        game_dir = exe.substr(0, slash);
+                    log.debugf(L"game folder   : {} (.\\ in module paths)", game_dir.empty() ? L"?" : game_dir);
+                    log.tracef(L"module loaded : {}", describe_module(r.modules.back(), game_dir));
+                }
                 if (ev.u.CreateProcessInfo.hFile) ::CloseHandle(ev.u.CreateProcessInfo.hFile);
                 break;
             }
             case LOAD_DLL_DEBUG_EVENT: {
                 auto base = reinterpret_cast<uintptr_t>(ev.u.LoadDll.lpBaseOfDll);
-                record_module(r.modules, process, base);
+                record_module(r.modules, process, base, ev.u.LoadDll.hFile);
                 // the record for this base: appended, or one replaced in place
                 const auto& m = *std::find_if(r.modules.begin(), r.modules.end(),
                                               [base](const ModuleRec& x) { return x.base == base; });
@@ -437,7 +487,7 @@ Result debug_and_wait(HANDLE process, DWORD pid, uint64_t launch_tick,
                     std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
                     if (lower.find(L"samp.dll") != std::wstring::npos) r.samp_loaded = true;
                 }
-                log.tracef(L"module loaded : {} @ {:#010x}", m.name, base);
+                log.tracef(L"module loaded : {}", describe_module(m, game_dir));
                 if (ev.u.LoadDll.hFile) ::CloseHandle(ev.u.LoadDll.hFile);
                 break;
             }

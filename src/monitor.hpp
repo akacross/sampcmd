@@ -26,6 +26,7 @@ struct ModuleRec {
     uintptr_t    base = 0;
     uintptr_t    size = 0;
     std::wstring name;
+    std::wstring path;   // the file it was loaded from, empty if unknown
 };
 
 struct ExceptionRec {
