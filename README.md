@@ -72,16 +72,11 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw-i686.cmake -DCMAKE_B
 cmake --build build --parallel
 ```
 
-On native Windows, build in an MSYS2 MINGW32 shell (what CI does):
-
-```sh
-pacman -S mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
-```
-
 `test/smoke.sh build/sampcmd.exe` runs the built exe against a stand-in game
-and checks the module paths it logs: natively on Windows, under Wine (in a
-throwaway prefix) elsewhere.
+and checks the module paths it logs: natively on Windows (Git Bash), under
+Wine (in a throwaway prefix) elsewhere. `test/smoke.sh --fixtures DIR` only
+builds the stand-in game, and `test/smoke.sh EXE DIR` runs with one built
+earlier, so a machine without a compiler can run it.
 
 ## Usage
 
@@ -382,9 +377,10 @@ The application icon is generated from the game's `samp.png` at build time
 
 ## Continuous integration
 
-GitHub Actions (`.github/workflows/ci.yml`) builds the 32-bit exe on a Windows
-runner with MSYS2's MINGW32 toolchain and runs `test/smoke.sh` on every push
-and pull request. A pushed `v*` tag also publishes the GitHub release: the
+GitHub Actions (`.github/workflows/ci.yml`) builds the 32-bit exe and the
+stand-in game with `build.sh` on Ubuntu's MinGW-w64 i686 cross toolchain, then
+runs `test/smoke.sh` with them on a Windows runner, on every push and pull
+request. A pushed `v*` tag also publishes the GitHub release: the
 annotated tag's subject is its title and its body the notes, with
 `sampcmd.exe` and `sampcmd.zip` (the exe and the license) attached. The job
 fails if `src/app.cpp`'s version is not the tag's.

@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
 # Runs sampcmd.exe against a stand-in game and checks the module paths it logs.
 #
-#   test/smoke.sh [path/to/sampcmd.exe]
+#   test/smoke.sh [path/to/sampcmd.exe [fixtures-dir]]
+#   test/smoke.sh --fixtures DIR      only build the stand-in game into DIR
 #
-# On Windows (MSYS2 MINGW32) it runs natively; elsewhere under Wine, in a
-# throwaway prefix of its own.
+# Natively on Windows (Git Bash or MSYS2); elsewhere under Wine, in a throwaway
+# prefix of its own. Without a fixtures dir it builds them with the 32-bit
+# MinGW compiler.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+build_fixtures() {  # dir
+  local cc=gcc
+  command -v i686-w64-mingw32-gcc >/dev/null 2>&1 && cc=i686-w64-mingw32-gcc
+  mkdir -p "$1/game/sub" "$1/other"
+  $cc -O1 -o "$1/game/target.exe" "$here/smoke/target.c"
+  $cc -shared -o "$1/game/samp.dll" "$here/smoke/dll.c"
+  $cc -shared -o "$1/game/sub/insub.dll" "$here/smoke/dll.c"
+  $cc -shared -o "$1/other/stray.dll" "$here/smoke/dll.c"
+  cp "$1/other/stray.dll" "$1/other/injected.dll"
+}
+
+if [[ "${1:-}" == --fixtures ]]; then
+  build_fixtures "${2:?--fixtures needs a directory}"
+  exit 0
+fi
+
 exe="$(realpath "${1:-$here/../build/sampcmd.exe}")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/sampcmd-smoke.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -17,15 +36,9 @@ case "$(uname -s)" in
   *) native=0 ;;
 esac
 
-if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then cc=i686-w64-mingw32-gcc; else cc=gcc; fi
-
+if [[ -n "${2:-}" ]]; then cp -r "$2/game" "$2/other" "$work/"
+else build_fixtures "$work"; fi
 game="$work/game"; other="$work/other"
-mkdir -p "$game/sub" "$other"
-$cc -O1 -o "$game/target.exe" "$here/smoke/target.c"
-$cc -shared -o "$game/samp.dll" "$here/smoke/dll.c"
-$cc -shared -o "$game/sub/insub.dll" "$here/smoke/dll.c"
-$cc -shared -o "$other/stray.dll" "$here/smoke/dll.c"
-cp "$other/stray.dll" "$other/injected.dll"
 cp "$exe" "$game/sampcmd.exe"
 
 if (( native )); then

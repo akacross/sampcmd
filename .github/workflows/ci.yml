@@ -12,55 +12,64 @@ permissions:
 
 jobs:
   build:
-    name: build + smoke test (Windows, 32-bit)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
+    name: build (MinGW-w64 i686 cross)
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW32
-          update: true
-          install: >-
-            mingw-w64-i686-gcc
-            mingw-w64-i686-cmake
-            mingw-w64-i686-ninja
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-i686 gcc-mingw-w64-i686 binutils-mingw-w64-i686
+          i686-w64-mingw32-g++ --version | head -1
 
       - name: Build
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build
-          file build/sampcmd.exe || true
+          ./build.sh
+          test/smoke.sh --fixtures smoke-fixtures
 
-      - name: Smoke test (module paths, crash capture, watchdog)
-        run: test/smoke.sh build/sampcmd.exe
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sampcmd
           path: |
             build/sampcmd.exe
             LICENSE
+            smoke-fixtures/
           if-no-files-found: error
+
+  smoke:
+    name: smoke test (Windows)
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sampcmd
+          path: dist
+
+      - name: Smoke test (module paths, crash capture, watchdog)
+        run: test/smoke.sh dist/build/sampcmd.exe dist/smoke-fixtures
 
   release:
     name: GitHub release
-    needs: build
+    needs: smoke
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # checkout can leave an annotated tag lightweight; its message is the notes
       - name: Fetch the tag
         run: git fetch --force origin "+${GITHUB_REF}:${GITHUB_REF}"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sampcmd
           path: dist
