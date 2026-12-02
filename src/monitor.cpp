@@ -42,9 +42,28 @@ bool is_mirrored_log_line(std::wstring_view s) {
            digits(20, 3) && s[23] == L' ';
 }
 
+// \Device\HarddiskVolumeN\rest as C:\rest, the way GetMappedFileName
+// answers on Windows; unchanged if no drive maps that device.
+std::wstring dos_path(const std::wstring& path) {
+    if (!path.starts_with(L"\\Device\\")) return path;
+    wchar_t drives[128];
+    const DWORD n = ::GetLogicalDriveStringsW(static_cast<DWORD>(std::size(drives)), drives);
+    if (!n || n >= std::size(drives)) return path;
+    for (const wchar_t* d = drives; *d; d += wcslen(d) + 1) {
+        const wchar_t drive[3] = {d[0], L':', 0};
+        wchar_t device[MAX_PATH];
+        if (!::QueryDosDeviceW(drive, device, static_cast<DWORD>(std::size(device)))) continue;
+        const size_t len = wcslen(device);
+        if (path.size() > len && path[len] == L'\\' &&
+            ::CompareStringOrdinal(path.data(), static_cast<int>(len), device, static_cast<int>(len), TRUE) == CSTR_EQUAL)
+            return drive + path.substr(len);
+    }
+    return path;
+}
+
 // The file a module was loaded from: the loader's name for it, else the file
-// handle of its load event (Wine's loader list often lags that event), else
-// the mapped section's name. Empty if none answers.
+// handle of its load event (the loader's list lags that event), else the
+// mapped section's name. Empty if none answers.
 std::wstring module_path(HANDLE process, uintptr_t base, HANDLE file = nullptr) {
     wchar_t buf[MAX_PATH * 2];
     const DWORD cap = static_cast<DWORD>(std::size(buf));
@@ -59,7 +78,7 @@ std::wstring module_path(HANDLE process, uintptr_t base, HANDLE file = nullptr) 
         }
     }
     if (DWORD n = ::GetMappedFileNameW(process, reinterpret_cast<void*>(base), buf, cap); n && n < cap)
-        return std::wstring(buf, n);
+        return dos_path(std::wstring(buf, n));
     return {};
 }
 
@@ -217,6 +236,21 @@ void refresh_modules(std::vector<ModuleRec>& mods, HANDLE process) {
     mods = std::move(fresh);
 }
 
+// Logs the loader's list as it is now, for a launch without the debugger.
+void log_modules(HANDLE process, uint64_t run_ms, Logger& log) {
+    std::vector<ModuleRec> mods;
+    refresh_modules(mods, process);
+    if (mods.empty()) {
+        log.warnf(L"could not read the module list: {}", win32::last_error());
+        return;
+    }
+    std::wstring game_dir;
+    if (const auto slash = mods.front().path.find_last_of(L"\\/"); slash != std::wstring::npos)
+        game_dir = mods.front().path.substr(0, slash);
+    log.infof(L"modules at {} ms: {} (.\\ = {})", run_ms, mods.size(), game_dir.empty() ? L"?" : game_dir);
+    for (const auto& m : mods) log.infof(L"  {}", describe_module(m, game_dir));
+}
+
 // Finds the module an address falls in, or nullptr.
 const ModuleRec* find_module(const std::vector<ModuleRec>& mods, uintptr_t addr) {
     const ModuleRec* best = nullptr;
@@ -360,7 +394,11 @@ Result watch(HANDLE process, uint64_t launch_tick, DWORD timeout_ms, bool wait_f
     else
         log.infof(L"startup watchdog: watching for early exit ({} ms)", timeout_ms);
 
-    const DWORD w = ::WaitForSingleObject(process, wait_full ? INFINITE : timeout_ms);
+    DWORD w = ::WaitForSingleObject(process, timeout_ms);
+    if (w == WAIT_TIMEOUT) {
+        log_modules(process, ::GetTickCount64() - launch_tick, log);
+        if (wait_full) w = ::WaitForSingleObject(process, INFINITE);
+    }
     r.run_ms = ::GetTickCount64() - launch_tick;
 
     if (w == WAIT_OBJECT_0) {

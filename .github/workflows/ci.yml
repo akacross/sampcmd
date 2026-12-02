@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build + smoke test (Windows, 32-bit)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: true
+          install: >-
+            mingw-w64-i686-gcc
+            mingw-w64-i686-cmake
+            mingw-w64-i686-ninja
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          file build/sampcmd.exe || true
+
+      - name: Smoke test (module paths, crash capture, watchdog)
+        run: test/smoke.sh build/sampcmd.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sampcmd
+          path: |
+            build/sampcmd.exe
+            LICENSE
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # checkout can leave an annotated tag lightweight; its message is the notes
+      - name: Fetch the tag
+        run: git fetch --force origin "+${GITHUB_REF}:${GITHUB_REF}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sampcmd
+          path: dist
+
+      - name: Check the version matches the tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          grep -q "kVersion\[\] = L\"${tag#v}\"" src/app.cpp || { echo "src/app.cpp kVersion is not ${tag#v}"; exit 1; }
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          title="$(git for-each-ref "refs/tags/$tag" --format='%(contents:subject)')"
+          git for-each-ref "refs/tags/$tag" --format='%(contents:body)' > notes.md
+          [[ -n "$title" ]] || title="sampcmd ${tag#v}"
+          cd dist
+          mv build/sampcmd.exe sampcmd.exe
+          zip -9 sampcmd.zip sampcmd.exe LICENSE
+          sha256sum sampcmd.exe sampcmd.zip
+          gh release create "$tag" sampcmd.exe sampcmd.zip --repo "$GITHUB_REPOSITORY" \
+            --title "$title" --notes-file ../notes.md --verify-tag

@@ -72,7 +72,16 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw-i686.cmake -DCMAKE_B
 cmake --build build --parallel
 ```
 
-(On native Windows, configure with any 32-bit MSVC/MinGW generator instead.)
+On native Windows, build in an MSYS2 MINGW32 shell (what CI does):
+
+```sh
+pacman -S mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
+```
+
+`test/smoke.sh build/sampcmd.exe` runs the built exe against a stand-in game
+and checks the module paths it logs: natively on Windows, under Wine (in a
+throwaway prefix) elsewhere.
 
 ## Usage
 
@@ -205,7 +214,8 @@ behaved. Two tiers:
 - **Startup watchdog (default).** Waits a grace window (`--grace`, default 8s) for
   an early exit. If GTA exits/crashes, it decodes the exit status (e.g.
   `0xC0000005 ACCESS_VIOLATION`, `0xC0000135 DLL_NOT_FOUND`) and prints a report.
-  If GTA is still healthy after the window, the launcher detaches.
+  If GTA is still healthy after the window, the launcher logs every loaded
+  module with its base, size and path, then detaches.
 - **`--monitor` / `--gdb` (gdb-lite).** Attaches the Win32 debug API for the whole
   session and additionally captures the **faulting module + offset**, the
   exception chain, the loaded-module list (incl. whether `samp.dll` loaded), and
@@ -308,11 +318,16 @@ report it as a crash (in `CCoronas::Init`). If nothing commits the page, the
 fault comes back as last chance and is reported as before.
 
 Module records carry the file each module was loaded from (since 2.4.5).
-Under Wine the loader's own list often lags the load event, so the path comes
-from the event's file handle, then the mapped section's name; the size falls
-back to the PE header's `SizeOfImage`. Paths inside the game folder show as
-`.\rest`, so a copy loaded from anywhere else stands out. A crash report lists
-every module loaded at the fault with its base, size and path.
+The loader's own list lags the load event, so the path comes from the event's
+file handle, then the mapped section's name (a `\Device\HarddiskVolumeN` path
+is turned back into a drive letter); the size falls back to the PE header's
+`SizeOfImage`. Paths inside the game folder show as `.\rest`, so a copy loaded
+from anywhere else stands out. Where the list shows up:
+
+- a launch without `--monitor`: when the startup watchdog's window ends with
+  the game still running (since 2.4.6);
+- `--monitor --verbose`: a `module loaded` line for each load, in load order;
+- `--monitor`: every module loaded at a crash, in the log.
 
 ### A note on the captured output
 
@@ -366,6 +381,13 @@ The application icon is generated from the game's `samp.png` at build time
 (`res/sampcmd.ico`).
 
 ## Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) builds the 32-bit exe on a Windows
+runner with MSYS2's MINGW32 toolchain and runs `test/smoke.sh` on every push
+and pull request. A pushed `v*` tag also publishes the GitHub release: the
+annotated tag's subject is its title and its body the notes, with
+`sampcmd.exe` and `sampcmd.zip` (the exe and the license) attached. The job
+fails if `src/app.cpp`'s version is not the tag's.
 
 `.gitlab-ci.yml` builds the 32-bit `sampcmd.exe` on every push using the pinned
 llvm-mingw toolchain and publishes it as a job artifact (requires CI/CD + shared
