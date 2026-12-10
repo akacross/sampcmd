@@ -79,6 +79,16 @@ CliOptions parse_args(const std::vector<std::wstring>& argv) {
             else if (n == L"--omp-dll")   { if (!take_value(i, s, n, o.omp_dll)) return o; }
             else if (n == L"--log")       { if (!take_value(i, s, n, o.log_path)) return o; }
             else if (n == L"--host-cache"){ if (!take_value(i, s, n, o.host_cache_path)) return o; }
+            else if (n == L"--env") {
+                std::optional<std::wstring> v;
+                if (!take_value(i, s, n, v)) return o;
+                const auto eq = v->find(L'=');
+                if (eq == 0 || eq == std::wstring::npos) {
+                    o.parse_error = std::format(L"--env needs NAME=VALUE, got: {}", *v);
+                    return o;
+                }
+                o.env.emplace_back(v->substr(0, eq), v->substr(eq + 1));
+            }
             else {
                 o.parse_error = std::format(L"unknown option: {}", n);
                 return o;
@@ -141,6 +151,9 @@ std::wstring usage_text() {
         L"  --log <path>         Log file path   (default: launcher.log)\n"
         L"  --host-cache <path>  Proven -h addresses (default: launcher.hosts, next to the log)\n"
         L"  --no-host-cache      Do not read or write remembered -h addresses\n"
+        L"  --env NAME=VALUE     Set NAME in gta_sa.exe's environment (repeatable;\n"
+        L"                       NAME= removes it). It wins over what the parent set,\n"
+        L"                       e.g. --env DXVK_LOG_LEVEL=info\n"
         L"  --help               Show this help\n"
         L"  --version            Show version\n"
         L"\n"

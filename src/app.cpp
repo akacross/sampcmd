@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t kVersion[] = L"2.4.6";
+constexpr wchar_t kVersion[] = L"2.4.7";
 
 // Quotes a single argument per the CommandLineToArgvW / MSVCRT rules so that
 // arguments containing spaces or quotes survive the round trip into gta_sa.exe.
@@ -208,9 +208,19 @@ int App::run() {
     if (opts.forwarded.empty())
         logger_.warn(L"no SA:MP arguments forwarded (GTA will start without connect info)");
 
+    for (const auto& [name, value] : opts.env)
+        logger_.infof(L"env            : {}={}", name, value.empty() ? L"(removed)" : value);
+
     if (opts.dry_run) {
         logger_.info(L"--dry-run: validation complete, not launching");
         return 0;
+    }
+
+    // GTA inherits sampcmd's environment.
+    for (const auto& [name, value] : opts.env) {
+        if (!::SetEnvironmentVariableW(name.c_str(), value.empty() ? nullptr : value.c_str())
+            && !value.empty())
+            logger_.warnf(L"--env {}: SetEnvironmentVariable failed (error {})", name, ::GetLastError());
     }
 
     // Launch suspended.

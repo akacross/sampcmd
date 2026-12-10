@@ -89,6 +89,21 @@ check "$log" "watchdog: a subfolder module as .\\sub\\"    'INFO +insub\.dll +@ 
 check "$log" "watchdog: the injected DLL in full"          "INFO +$full_injected"
 sleep 4   # let the stand-in exit before its folder goes
 
+echo "# --env: set over the parent's value, and removed"
+log="$game/env.log"
+rm -f "$game/env.txt"
+export SAMPCMD_SMOKE_SET=parent SAMPCMD_SMOKE_GONE=parent
+set +e; run "${common[@]}" --grace 0 --env SAMPCMD_SMOKE_SET=child --env=SAMPCMD_SMOKE_GONE= \
+  --log "$(winpath "$log")" -- env SAMPCMD_SMOKE_SET SAMPCMD_SMOKE_GONE; rc=$?; set -e
+unset SAMPCMD_SMOKE_SET SAMPCMD_SMOKE_GONE
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$game/env.txt" ]] && break; sleep 0.5; done
+echo "sampcmd exit code $rc"
+check "$log" "env logged"                                  'env +: SAMPCMD_SMOKE_SET=child$'
+check "$log" "a removal logged"                            'env +: SAMPCMD_SMOKE_GONE=\(removed\)$'
+touch "$game/env.txt"
+check "$game/env.txt" "the game gets the value, not the parent's" '^SAMPCMD_SMOKE_SET=child'
+check "$game/env.txt" "NAME= removes it"                   '^SAMPCMD_SMOKE_GONE=\(unset\)'
+
 if (( fail )); then
   echo "--- monitor.log ---"; cat "$game/monitor.log" || true
   echo "--- watch.log ---"; cat "$game/watch.log" || true

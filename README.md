@@ -370,6 +370,7 @@ sampcmd --monitor -- -c -n MyNick -h 127.0.0.1 -p 7777
 | `--log <path>` | Log file (default `<launcher-name>.log`, e.g. `sampcmd.log`) |
 | `--host-cache <path>` | Proven `-h` addresses (default `<launcher-name>.hosts`, next to the log) |
 | `--no-host-cache` | Do not read or write remembered `-h` addresses |
+| `--env NAME=VALUE` | Set `NAME` in `gta_sa.exe`'s environment, over whatever the parent set (repeatable; `NAME=` removes it). E.g. `--env DXVK_LOG_LEVEL=info` where a launcher turns DXVK's log off (since 2.4.7) |
 | `--help`, `--version` | Info |
 
 The application icon is generated from the game's `samp.png` at build time

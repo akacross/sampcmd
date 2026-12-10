@@ -13,6 +13,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct CliOptions {
@@ -51,6 +52,10 @@ struct CliOptions {
     std::optional<std::wstring> dll_name;  // --dll <name-or-path>  (default samp.dll)
     std::optional<std::wstring> omp_dll;   // --omp-dll <name-or-path> (default omp-client.dll)
     std::optional<std::wstring> log_path;  // --log <path>          (default launcher.log)
+
+    // Environment for gta_sa.exe: --env NAME=VALUE, repeatable; an empty value
+    // removes NAME. Applied to sampcmd's own environment, which GTA inherits.
+    std::vector<std::pair<std::wstring, std::wstring>> env;
 
     // Arguments to forward to gta_sa.exe (SA:MP connect flags, etc.).
     std::vector<std::wstring> forwarded;
